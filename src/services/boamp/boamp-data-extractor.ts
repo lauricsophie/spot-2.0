@@ -9,6 +9,7 @@ import {
   getLocalityReferenceNameFromId,
   getLocalityReferenceText,
 } from '../../data/locality-reference';
+import { getLocalityIdFromOinId, getOinReferenceFromId, getOinReferenceText } from '../../data/oin-reference';
 import { buildEndpointUrl, parseJsonFields, type BoampQueryParams, type BoampResponse } from "./boamp-common";
 import type { BoampAnnonce } from "../../types/boamp.type";
 
@@ -19,6 +20,10 @@ export interface ExtractionResult {
     lieuExecutionId: number | null;
     lieuExecutionNom: string | null;
   };
+  oin: {
+    oinId: number | null;
+    oinNom: string | null;
+  } | null;
   montant: number | null;
   acheteur: {
     idMoa: number | null;
@@ -59,6 +64,27 @@ export interface ProcessResult {
 }
 
 
+/**
+ * Si l'agent a identifié une OIN connue, sa commune fait foi pour le lieu d'exécution.
+ * Sinon (pas d'OIN, OIN inconnue ou commune hors référentiel), on garde la localité déduite par l'agent.
+ */
+function applyOinLocality(extraction: ExtractionResult, idweb: string): void {
+  const oin = getOinReferenceFromId(extraction.oin?.oinId);
+  if (!oin) {
+    extraction.oin = null;
+    return;
+  }
+  extraction.oin = { oinId: oin.id, oinNom: oin.nom };
+  const localityId = getLocalityIdFromOinId(oin.id);
+  if (localityId != null && localityId !== extraction.lieuExecution.lieuExecutionId) {
+    logger.info(
+      { idweb, oin: oin.nom, agentLocalityId: extraction.lieuExecution.lieuExecutionId, oinLocalityId: localityId },
+      "Locality overridden by OIN",
+    );
+    extraction.lieuExecution.lieuExecutionId = localityId;
+  }
+}
+
 export async function processDocuments(params: BoampQueryParams): Promise<ProcessResult> {
   const endpoint = buildEndpointUrl(params);
 
@@ -74,6 +100,7 @@ export async function processDocuments(params: BoampQueryParams): Promise<Proces
   const moaReferenceText = getMoaReferenceText();
   const sectorReferences = getSectorReferences();
   const localityReferences = getLocalityReferenceText();
+  const oinReferences = getOinReferenceText();
   const data = parseJsonFields(fetchResult.data);
   const agent = mastra.getAgent("documentAgent");
   const results: DocumentResult[] = [];
@@ -97,6 +124,9 @@ ${sectorReferences}
 Référence Localités :
 ${localityReferences}
 
+Référence OIN :
+${oinReferences}
+
 Document BOAMP :
 ${JSON.stringify(record, null, 2)}`;
 
@@ -106,6 +136,7 @@ ${JSON.stringify(record, null, 2)}`;
       );
 
       const extraction: ExtractionResult = parseAgentResponse(response.text);
+      applyOinLocality(extraction, idweb);
       extraction.lieuExecution.lieuExecutionNom = getLocalityReferenceNameFromId(extraction.lieuExecution.lieuExecutionId);
       extraction.acheteur.descripteur_code = (record.descripteur_code as string[] | undefined) ?? null;
       results.push({ idweb, success: true, result: extraction, record });
